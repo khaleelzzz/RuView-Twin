@@ -1,0 +1,29 @@
+﻿18:10:29 keygen snap 0
+18:10:51 keygen snap 100
+18:11:21 keygen snap 200
+18:11:48 keygen snap 300
+18:12:14 keygen snap 400
+18:12:37 keygen took 134.9s
+18:12:52 coverage row 0
+18:13:24 coverage row 5
+18:13:55 coverage row 10
+18:14:25 coverage row 15
+18:14:52 coverage row 20
+18:15:21 coverage row 25
+18:15:47 coverage took 190.0s
+18:15:48 doppler sample 0
+18:16:42 doppler sample 250
+18:17:37 doppler sample 500
+18:18:33 doppler sample 750
+18:19:16 doppler done
+18:19:16 doppler took 208.4s
+python.exe : jit_registry_shutdown(): leaking 19 instances of type "mitsuba::BSDF".
+At line:1 char:370
++ ... ython.exe"; & $py -W ignore experiments.py keygen coverage doppler *> ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (jit_registry_sh...mitsuba::BSDF".:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+jit_registry_shutdown(): leaking 7 instances of type "mitsuba::Shape".
+jit_malloc_shutdown(): leaked
+ - device memory: 3.381 MiB in 44 allocations

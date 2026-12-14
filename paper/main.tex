@@ -1,0 +1,622 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds,calc}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{listings}
+\lstset{basicstyle=\ttfamily\scriptsize, columns=fullflexible, breaklines=true,
+  frame=single, framerule=0.3pt, keywordstyle=\color{rtblue}\bfseries,
+  commentstyle=\color{gray}\itshape, language=Python, xleftmargin=2pt, xrightmargin=2pt}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{figures/}}
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\dbltopfraction}{0.9}
+\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.8}
+\renewcommand{\dblfloatpagefraction}{0.8}
+\setcounter{topnumber}{3}
+\setcounter{dbltopnumber}{3}
+
+\definecolor{rtblue}{HTML}{1F5FA8}
+\definecolor{bodyred}{HTML}{C0392B}
+\definecolor{secgreen}{HTML}{2E8B57}
+\definecolor{softgrey}{HTML}{F2F2F2}
+
+\begin{document}
+
+\title{RuView-Twin: A Sionna-RT Digital Twin for Physics-Grounded WiFi CSI Sensing and Channel-Based Secret-Key Generation}
+
+\author{\IEEEauthorblockN{Khaleel Ghazal}
+\IEEEauthorblockA{\textit{Wireless Communications Course Project} \\
+\textit{Department of Electrical and Computer Engineering}\\
+An-Najah National University, Nablus, Palestine\\
+Instructor: Dr.\ Jehad Hamamreh}}
+
+\maketitle
+
+\begin{abstract}
+RuView is the most popular open-source project under the GitHub \emph{wifi-security} topic. It turns commodity WiFi Channel State Information (CSI) into camera-free spatial intelligence: presence, breathing and heart rate, and human pose. However, its accuracy figures are reported on synthetic data that has not yet been validated against real measurements. In this paper we build \textbf{RuView-Twin}, a physics-grounded digital twin of a RuView deployment using NVIDIA Sionna RT. We first show that pure shoot-and-bounce ray tracing cannot resolve millimetre chest motion: in 92.5\% of 0.25-mm displacement steps the CSI phase does not change at all, because the body's specular paths appear and disappear discretely. We therefore propose a hybrid model. Sionna RT computes the room multipath and the body shadowing, and a bistatic surface-scatterer model computes the body micro-motion. The hybrid model matches Sionna's own line-of-sight CFR to within 1.4~mrad. The twin reproduces the course concepts quantitatively: an RMS delay spread of 9.9~ns, a coherence bandwidth of 20--32~MHz, and a phase sensitivity of $4\pi\Delta d/\lambda$ that is $2.1\times$ larger at 5.18~GHz than at 2.437~GHz. With realistic NIC impairments (CFO, timing offset, AGC and noise), the antenna-ratio phase recovers breathing at 16.1 vs.\ 16.2~breaths/min and heart rate at 72.5 vs.\ 72~beats/min, with a waveform correlation of 0.989 at 20~dB SNR. Across a 30-scenario Monte-Carlo ensemble, 5~GHz achieves 65.6\% breathing-rate success at 15~dB SNR, versus 21.1\% at 2.4~GHz. The raw phase is useless under these impairments, with at most 4.4\% success at any SNR. We then reuse the same CSI as a \emph{security} primitive, namely reciprocal channel-based key generation. Alice and Bob reach a key disagreement rate (KDR) of 3.5\% at 30~dB SNR. An eavesdropper only half a wavelength away, however, retains a channel correlation of 0.85. When a single person is the only source of randomness, the textbook $\lambda/2$ decorrelation rule fails; Eve's KDR reaches $\approx$0.5 only beyond $1.5\lambda$. All code, data and figures are reproducible.
+\end{abstract}
+
+\begin{IEEEkeywords}
+WiFi sensing, channel state information, Sionna RT, ray tracing, digital twin, vital signs, Fresnel zone, Doppler, physical-layer security, secret-key generation, ISAC.
+\end{IEEEkeywords}
+
+%=====================================================================
+\section{Introduction}
+%=====================================================================
+WiFi signals travel through every room of a modern building. Each OFDM packet already carries a channel estimate $H_k$ for every subcarrier $k$; this estimate is used to equalise data and is exposed as \emph{Channel State Information} (CSI)~\cite{halperin2011}. A person moving, or even breathing, changes the lengths of some propagation paths. Those changes appear in the CSI, so a WiFi link becomes a radar~\cite{ma2019survey,liu2022isac}. The IEEE 802.11bf task group is standardising this capability~\cite{restuccia2021bf}.
+
+The course instructor pointed us to the GitHub topic \emph{wifi-security}~\cite{ghtopic}. Its most-starred repository is \textbf{RuView}~\cite{ruview}. RuView uses \$9 ESP32-S3 nodes to stream CSI and estimate presence, occupancy, breathing (0.1--0.5~Hz), heart rate (0.8--2.0~Hz), falls and 17-keypoint pose, in the spirit of DensePose-from-WiFi~\cite{geng2022densepose}. Its documentation states openly that many accuracy numbers come from a ``physics-guided synthetic RF world'' and still await real-data validation. This gap motivates our work. A credible synthetic world has to obey the propagation physics taught in the course~\cite{goldsmith,wislab}: path loss, multipath, delay spread, Doppler, coherence bandwidth and spatial correlation.
+
+We build that world with \textbf{Sionna RT}~\cite{sionnart}, the differentiable ray tracer in NVIDIA's open-source Sionna library~\cite{sionna}. The contributions of this project are:
+\begin{enumerate}
+\item \textbf{RuView-Twin}: an open, GPU-accelerated digital twin of a RuView deployment. It contains a room, an access point, a two-antenna sensing station, and a moving or breathing human. It produces 802.11 CSI with realistic NIC impairments.
+\item \textbf{A negative result and its fix.} We show that shoot-and-bounce ray tracing (SBR) cannot represent millimetre-scale body motion. We then propose a \emph{hybrid} model, Sionna RT plus a bistatic surface-scatterer body, and validate it against Sionna's own CFR.
+\item \textbf{Course-grounded characterisation.} We measure wavelength and phase sensitivity, the power-delay profile, delay spread, coherence bandwidth, Doppler and Fresnel-zone sensitivity, so that every RuView design choice is explained by physics.
+\item \textbf{Vital-sign and presence benchmarks.} We compare the raw-phase, amplitude-only and antenna-ratio pipelines at 2.4 and 5~GHz over SNR, and evaluate presence-detection ROC curves over 900 body positions.
+\item \textbf{A new idea: sensing CSI as a key.} We use the same CSI for physical-layer secret-key generation, in line with the PLS research line of WISLAB~\cite{hamamreh2019pls}. We show quantitatively where the $\lambda/2$ security rule breaks.
+\end{enumerate}
+
+%=====================================================================
+\section{Related Work}
+%=====================================================================
+\subsection{WiFi CSI sensing}
+CSI became accessible on commodity hardware with the Intel 5300 tool of Halperin \emph{et al.}~\cite{halperin2011}, and has since enabled a large body of work on activity, gesture, localisation and vital-sign sensing, surveyed by Ma \emph{et al.}~\cite{ma2019survey}. Two physical insights are central to vital-sign sensing. Wang \emph{et al.}~\cite{wang2016fresnel} modelled respiration sensing with Fresnel zones and showed that the user's location and body orientation relative to the link determine whether breathing is detectable at all. FarSense~\cite{zeng2019farsense} introduced the \emph{CSI ratio} of two antennas on the same NIC: the ratio cancels the random phase offsets of commodity hardware while preserving the motion-induced phase, which extends the usable sensing range. At the other end of the complexity scale, DensePose-from-WiFi~\cite{geng2022densepose} uses deep networks to regress dense human pose from CSI, and the MM-Fi dataset~\cite{mmfi} provides synchronised WiFi, radar and vision data for benchmarking. Standardisation is under way in IEEE 802.11bf~\cite{restuccia2021bf}, and WiFi sensing is a commodity instance of integrated sensing and communications (ISAC)~\cite{liu2022isac}. RuView~\cite{ruview} packages these ideas, namely multi-band CSI, phase sanitising, band-pass vital-sign extraction and learned pose heads, into a low-cost ESP32 system.
+
+\subsection{Simulation and digital twins}
+Learning-based sensing needs large labelled datasets, which motivates synthetic data. Statistical channel models (e.g.\ tapped-delay-line models) are cheap but carry no geometry, so they cannot say \emph{where} a person is or how a chest moves. Ray tracing is geometry-aware. Sionna RT~\cite{sionnart}, built on Mitsuba~3 and Dr.Jit~\cite{drjit}, is a differentiable GPU ray tracer integrated with the Sionna link-level library~\cite{sionna}; its differentiability allows scene parameters to be calibrated from measurements. Full-stack digital twins such as Tiny-Twin~\cite{tinytwin} emulate entire 5G networks on a CPU by replaying multi-tap channels. To our knowledge, the suitability of SBR ray tracing for \emph{millimetre-scale} human motion, the regime that matters for vital signs, has not been examined; Section~\ref{sec:sbrfail} shows that it is not suitable on its own.
+
+\subsection{Channel-based secret-key generation}
+Physical-layer security exploits the randomness, reciprocity and spatial decorrelation of the wireless channel~\cite{hamamreh2019pls}. Mathur \emph{et al.}~\cite{mathur2008radiotelepathy} extracted secret bits from channel measurements with a level-crossing quantiser, and Jana \emph{et al.}~\cite{jana2009keys} showed experimentally that key extraction works well in dynamic environments but yields low-entropy, partly predictable bits in static ones. Most security arguments assume that an eavesdropper more than about half a wavelength away observes an independent channel, an assumption inherited from Clarke's isotropic-scattering model~\cite{clarke1968}. We test this assumption in exactly the setting created by WiFi sensing, where a person moving in a room is the source of randomness.
+
+\begin{table}[t]
+\centering
+\caption{Positioning of this work (\checkmark: addressed)}
+\label{tab:related}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Work & Vital & Pose/ & Key & Ray-traced & Course \\
+ & signs & activity & gen. & twin & physics \\
+\midrule
+Wang \emph{et al.}~\cite{wang2016fresnel} & \checkmark & & & & \checkmark \\
+FarSense~\cite{zeng2019farsense} & \checkmark & & & & \\
+DensePose-WiFi~\cite{geng2022densepose} & & \checkmark & & & \\
+RuView~\cite{ruview} & \checkmark & \checkmark & & & \\
+Mathur \emph{et al.}~\cite{mathur2008radiotelepathy} & & & \checkmark & & \\
+Jana \emph{et al.}~\cite{jana2009keys} & & & \checkmark & & \\
+\textbf{RuView-Twin (ours)} & \checkmark & \checkmark & \checkmark & \checkmark & \checkmark \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%=====================================================================
+\section{The Original Project: RuView}
+%=====================================================================
+\subsection{Idea and architecture}
+RuView treats the WiFi channel as a sensor. ESP32 nodes run a custom firmware (\texttt{firmware/esp32-csi-node}) that streams per-packet CSI over UDP. A Rust core (\texttt{v2/}) with Python bindings and a web dashboard processes the stream. Its pipeline, summarised in Table~\ref{tab:ruview}, has four stages: (i) collect CSI on several channels (1, 6, 11) to obtain frequency diversity; (ii) sanitise the phase; (iii) band-pass filter the signal into the respiration and cardiac bands; (iv) apply learned heads for presence and pose. The pose model is pretrained on about 60k frames and evaluated on the MM-Fi benchmark~\cite{mmfi}. The project is MIT-licensed and also offers a Docker image that runs on simulated data without hardware.
+
+\begin{table}[t]
+\centering
+\caption{RuView capabilities (from its documentation~\cite{ruview}) and how RuView-Twin addresses each one}
+\label{tab:ruview}
+\footnotesize
+\begin{tabular}{@{}p{1.75cm}p{2.85cm}p{2.85cm}@{}}
+\toprule
+Capability & RuView method & Studied here \\
+\midrule
+Presence & trained head + phase variance & ROC vs.\ SNR, window $W$ (Sec.~\ref{sec:presence}) \\
+Breathing & 0.1--0.5 Hz BPF on phase & ratio/amp./raw, 2.4 vs 5 GHz (Sec.~\ref{sec:vital}) \\
+Heart rate & 0.8--2.0 Hz BPF & success vs.\ SNR (Sec.~\ref{sec:vital}) \\
+Activity & motion features & Doppler spectrogram (Sec.~\ref{sec:doppler}) \\
+Placement & empirical & Fresnel/coverage maps (Sec.~\ref{sec:coverage}) \\
+Security & -- (topic: wifi-security) & CSI key generation (Sec.~\ref{sec:keys}) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Limitations that motivate this work}
+RuView's documentation marks its vital-sign and pose outputs as research prototypes. It reports that the committed on-device pose model has a PCK@20 of only 3\%. It also notes that the synthetic results still need real-world validation. Two scientific questions are left open: \emph{why} the sensing works where it works, and \emph{how} a synthetic world should be built so that models trained on it transfer to reality. Both are channel-modelling questions, which is the subject of this course.
+
+%=====================================================================
+\section{Background from the Course}
+%=====================================================================
+\subsection{Wavelength and phase sensitivity (lecture of Sep.~29)}
+The wavelength is $\lambda=c/f_c$. A reflector that moves by $\Delta d$ along the bisector of the transmitter and receiver directions changes the reflected path length by up to $2\Delta d$. The resulting phase change is
+\begin{equation}
+\Delta\phi = \frac{2\pi}{\lambda}\,(2\Delta d) = \frac{4\pi\,\Delta d}{\lambda}.
+\label{eq:dphi}
+\end{equation}
+Table~\ref{tab:lambda} and Fig.~\ref{fig:wavelength} evaluate~\eqref{eq:dphi} for WiFi bands. A 5-mm breathing excursion produces 0.51~rad at 2.437~GHz but 1.09~rad at 5.18~GHz. A 0.3-mm heartbeat produces only 0.031--0.075~rad, which explains why heart-rate sensing is much harder.
+
+\begin{table}[t]
+\centering
+\caption{Wavelength and body-motion phase (Eq.~\ref{eq:dphi})}
+\label{tab:lambda}
+\footnotesize
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Band & $\lambda$ (cm) & $\Delta\phi$, 5 mm & $\Delta\phi$, 0.3 mm \\
+\midrule
+2.437 GHz (ch.\ 6)  & 12.30 & 0.511 rad & 0.031 rad \\
+5.18 GHz (ch.\ 36)  & 5.79  & 1.086 rad & 0.065 rad \\
+5.955 GHz (6E)      & 5.03  & 1.248 rad & 0.075 rad \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_wavelength.pdf}
+\caption{(a) Wavelength of the WiFi bands. (b) Phase change of a body-reflected path versus chest displacement (Eq.~\ref{eq:dphi}). Shorter wavelengths give proportionally larger phase swings for the same motion.}
+\label{fig:wavelength}
+\end{figure*}
+
+\subsection{Path loss and shadowing (L2--L3)}
+In free space the path gain between isotropic antennas follows the Friis equation, $\mathrm{PL}_{\rm fs}(d)=20\log_{10}(4\pi d/\lambda)$~dB, i.e.\ a path-loss exponent $n=2$. Real environments are described by the log-distance model with log-normal shadowing~\cite{goldsmith},
+\begin{equation}
+\mathrm{PL}(d)=\mathrm{PL}_0+10\,n\log_{10}\!\left(\frac{d}{d_0}\right)+X_\sigma,\qquad X_\sigma\sim\mathcal N(0,\sigma^2),
+\label{eq:pl}
+\end{equation}
+with reference distance $d_0=1$~m. Because $\mathrm{PL}_{\rm fs}$ grows with $f_c$, the 5~GHz link loses $20\log_{10}(5.18/2.437)=6.5$~dB relative to 2.4~GHz at every distance. This loss is the price paid for the $2.1\times$ larger phase sensitivity of Eq.~\eqref{eq:dphi}. Section~\ref{sec:radiomap} fits~\eqref{eq:pl} to a Sionna RT radio map.
+
+\subsection{Wideband multipath model (L4--L6)}
+The time-varying channel impulse response is $h(t,\tau)=\sum_{i} a_i(t)\,\delta(\tau-\tau_i(t))$. OFDM samples its Fourier transform at subcarrier frequencies $f_k=f_c+k\Delta f$, with $\Delta f=312.5$~kHz:
+\begin{equation}
+H_k(t)=\sum_{i=1}^{L} a_i(t)\,e^{-j2\pi f_k \tau_i(t)} .
+\label{eq:cfr}
+\end{equation}
+In 802.11 OFDM the receiver estimates the channel from the known long training field (LTF). With known pilot symbols $X_k$ and received symbols $R_k=H_kX_k+W_k$, the least-squares estimate is
+\begin{equation}
+\hat H_k=\frac{R_k}{X_k}=H_k+\frac{W_k}{X_k},
+\label{eq:ls}
+\end{equation}
+so the CSI that RuView reads is the true CFR plus estimation noise whose variance sets the \emph{per-subcarrier SNR} used throughout this paper. 802.11n/ac at 20~MHz uses 64 subcarriers, of which 52 carry data and pilots ($k=\pm1,\dots,\pm26$).
+
+The power-delay profile gives the RMS delay spread $\sigma_\tau$. The coherence bandwidth is approximately $B_c\approx 1/(5\sigma_\tau)$~\cite{goldsmith}. A path whose length $L_i(t)$ changes produces the Doppler shift $f_{D,i}=-\dot L_i(t)/\lambda$. Its magnitude is bounded by $2v/\lambda$ for a reflector moving at speed $v$.
+
+\subsection{Bistatic Doppler and motion geometry}
+Let a scatterer at $\mathbf p(t)$ move with velocity $\mathbf v$, and let $\hat{\mathbf u}_1,\hat{\mathbf u}_2$ be the unit vectors from the AP and from the STA towards it. The bistatic path length is $L(t)=|\mathbf p-\mathbf p_{\rm AP}|+|\mathbf p-\mathbf p_{\rm STA}|$, so
+\begin{equation}
+f_D=-\frac{\dot L}{\lambda}=-\frac{\mathbf v\cdot(\hat{\mathbf u}_1+\hat{\mathbf u}_2)}{\lambda},\qquad |f_D|\le\frac{2v}{\lambda}\cos\frac{\beta}{2},
+\label{eq:doppler}
+\end{equation}
+where $\beta$ is the bistatic angle between $\hat{\mathbf u}_1$ and $\hat{\mathbf u}_2$. The monostatic bound $2v/\lambda$ is reached only when $\beta=0$. The same projection governs micro-motion: a chest displacement $\Delta d$ along the body normal $\hat{\mathbf n}$ changes the path by $\Delta d\,\hat{\mathbf n}\cdot(\hat{\mathbf u}_1+\hat{\mathbf u}_2)$. On the LOS segment $\hat{\mathbf u}_1=-\hat{\mathbf u}_2$, so the change vanishes; this is the geometric reason why breathing is hard to see inside the innermost Fresnel zones.
+
+\subsection{Spatial correlation (L5, L11) and Fresnel zones}
+Under Clarke's isotropic-scattering model~\cite{clarke1968}, the envelope correlation between two antennas separated by $d$ is approximately $J_0^2(2\pi d/\lambda)$. Its first null lies at $0.38\lambda$. This result is the origin of the ``$\lambda/2$ rule'' that is used both in antenna diversity and in key-generation security proofs. For a bistatic link, the $n$-th Fresnel zone is the ellipsoid on which $|\mathbf p-\mathbf p_{\rm AP}|+|\mathbf p-\mathbf p_{\rm STA}|-|\mathbf p_{\rm AP}-\mathbf p_{\rm STA}|=n\lambda/2$. These zones determine how body motion maps to phase~\cite{wang2016fresnel}.
+
+\subsection{Secret-key capacity (L7--L8)}
+If Alice's and Bob's channel observations $A,B$ are jointly Gaussian with correlation coefficient $\rho_{AB}$, the mutual information per independent sample is
+\begin{equation}
+I(A;B)=-\tfrac12\log_2\!\left(1-\rho_{AB}^2\right)\ \text{bits},
+\label{eq:skc}
+\end{equation}
+and the secret-key rate against an eavesdropper observing $E$ is bounded by $I(A;B|E)$~\cite{hamamreh2019pls}. Equation~\eqref{eq:skc} also quantifies leakage: Eve's information grows quickly as her correlation with the legitimate channel approaches one. This information-theoretic view links the capacity lectures of the course to key generation.
+
+%=====================================================================
+\section{RuView-Twin: System Model}
+%=====================================================================
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  node distance=5mm and 7mm,
+  blk/.style={draw, rounded corners=2pt, align=center, font=\footnotesize, minimum height=11mm, inner sep=3pt, fill=white},
+  rt/.style={blk, draw=rtblue, very thick},
+  bd/.style={blk, draw=bodyred, very thick},
+  sec/.style={blk, draw=secgreen, very thick},
+  arr/.style={-{Stealth[length=2.2mm]}, thick}]
+\node[blk, text width=26mm] (scene) {\textbf{Scene}\\ 10$\times$10$\times$5 m room\\ ITU concrete walls\\ AP + 2-ant.\ STA};
+\node[rt, right=of scene, text width=30mm] (rt) {\textbf{Sionna RT} PathSolver\\ LOS + specular, $\le$4 bounces\\ body = lossy shadow volume\\ $\Rightarrow H^{\rm env}_k(\mathbf p)$};
+\node[bd, below=of rt, text width=30mm] (body) {\textbf{Body scatterer model}\\ 96 surface points, RCS 0.5 m$^2$\\ chest motion $d(t)$, gait $\mathbf p(t)$\\ $\Rightarrow H^{\rm body}_k(t)$};
+\node[blk, right=of rt, yshift=-8mm, text width=22mm] (sum) {\textbf{802.11 CSI}\\ $H_k(t)$, 52 subc.\\ $\times$ 2 antennas};
+\node[blk, right=of sum, text width=26mm] (imp) {\textbf{NIC impairments}\\ CFO, STO, AGC,\\ AWGN at SNR};
+\node[blk, right=of imp, text width=30mm] (pipe) {\textbf{RuView-style pipeline}\\ antenna-ratio sanitising\\ PCA, BPF, FFT / STFT};
+\node[blk, anchor=west, text width=26mm] (o1) at ($(pipe.east)+(8mm,13mm)$) {Vital signs\\ (BR, HR)};
+\node[blk, anchor=west, text width=26mm] (o2) at ($(pipe.east)+(8mm,0mm)$) {Presence /\\ intrusion ROC};
+\node[blk, anchor=west, text width=26mm] (o3) at ($(pipe.east)+(8mm,-13mm)$) {Doppler /\\ activity};
+\node[sec, below=of imp, text width=26mm, yshift=-2mm] (key) {\textbf{Key generation}\\ Alice--Bob reciprocity\\ guard-band quantiser};
+\node[sec, right=of key, text width=30mm] (eve) {\textbf{Security analysis}\\ Eve at $d=0.1$--$10\lambda$\\ KDR, correlation};
+\draw[arr] (scene) -- (rt);
+\draw[arr] (scene.south) |- (body.west);
+\draw[arr] (rt.east) -| ([xshift=-3mm]sum.west) -- (sum.west);
+\draw[arr] (body.east) -| ([xshift=-3mm]sum.west) -- (sum.west);
+\draw[arr] (sum) -- (imp);
+\draw[arr] (imp) -- (pipe);
+\draw[arr] (pipe.east) -- (o1.west);
+\draw[arr] (pipe.east) -- (o2.west);
+\draw[arr] (pipe.east) -- (o3.west);
+\draw[arr] (sum.south) |- (key.west);
+\draw[arr] (key) -- (eve);
+\begin{scope}[on background layer]
+\node[fill=softgrey, rounded corners, fit=(rt)(body), inner sep=3mm, label={[font=\scriptsize\itshape]above:hybrid propagation model}] {};
+\end{scope}
+\end{tikzpicture}}
+\caption{RuView-Twin architecture. Sionna RT gives the deterministic room multipath and body shadowing (blue). A surface-scatterer model adds body micro-motion (red). The resulting CSI passes through NIC impairments and is used both for RuView-style sensing and for channel-based secret-key generation (green).}
+\label{fig:arch}
+\end{figure*}
+
+\subsection{Digital-twin scene}
+Fig.~\ref{fig:arch} summarises the framework and Table~\ref{tab:params} lists the parameters. The scene is Sionna's $10\times10\times5$~m \texttt{box}, with ITU-R P.2040 concrete walls~\cite{itup2040}. The access point (AP, \emph{Alice}) is at $(-3.5,-2.5,2.2)$~m. The ESP32-class station (STA, \emph{Bob}) is at $(3,2,1)$~m, has a two-element $\lambda/2$ array, and faces the AP. Sionna RT 1.1 runs on the CUDA backend of Dr.Jit~\cite{drjit} on a 4-GB RTX~3050~Ti laptop GPU, taking about 0.25~s per trace. Fig.~\ref{fig:render} shows the scene with its traced paths.
+
+\begin{table}[t]
+\centering
+\caption{Simulation parameters}
+\label{tab:params}
+\footnotesize
+\begin{tabular}{@{}p{2.2cm}p{6.0cm}@{}}
+\toprule
+Parameter & Value \\
+\midrule
+Ray tracer & Sionna RT 1.1.0, Mitsuba 3.6.2, CUDA \\
+Max.\ depth / samples & 4 bounces, $5\times10^5$ rays, LOS + specular \\
+Carriers & 2.437 GHz (ch.\ 6), 5.18 GHz (ch.\ 36) \\
+CSI & 52 subcarriers, $\Delta f=312.5$ kHz (20 MHz) \\
+Antennas & AP: 1 iso, V-pol.; STA: $1\times2$, $\lambda/2$ \\
+Body & ellipsoid $0.44\times0.28\times1.7$ m, 96 scatterers, $\sigma=0.5$ m$^2$ \\
+Vital signs & 5 mm @ 0.27 Hz (16.2/min), 0.3 mm @ 1.2 Hz (72/min) \\
+CSI rate / duration & 50 Hz / 40 s (vital), 200 Hz / 5 s (Doppler) \\
+Impairments & CFO $\mathcal U(0,2\pi)$, STO $\mathcal U(\pm50)$ ns, AGC 0.5 dB \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_scene_render.png}
+\caption{Sionna RT render of the digital twin (ceiling clipped). Red: AP (Alice). Green: sensing STA (Bob). The ellipsoid is the human body. Lines are the LOS and first-order reflected paths.}
+\label{fig:render}
+\end{figure}
+
+\subsection{Why pure ray tracing fails for micro-motion}\label{sec:sbrfail}
+In our first attempt we modelled the body as a dielectric ellipsoid ($\epsilon_r=50$, $\sigma=2$~S/m~\cite{gabriel1996}) and displaced it in steps of 0.25~mm. SBR finds a specular reflection only when a mesh facet happens to point exactly towards the receiver. As a result, the body's paths switch on and off discretely. Fig.~\ref{fig:validate} shows the consequence: in 92.5\% of the steps the CSI phase does not change at all, and the remaining changes are jumps. This contradicts~\eqref{eq:dphi}. Any synthetic vital-sign dataset generated this way would be physically wrong. This is an important finding for synthetic-data pipelines such as RuView's.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_validate.pdf}
+\caption{Response of the CSI to millimetre body displacement at 5.18 GHz. Pure SBR ray tracing (red) produces a staircase with no change in 92.5\% of 0.25-mm steps. The hybrid model (blue) varies smoothly, as the physics requires.}
+\label{fig:validate}
+\end{figure*}
+
+\subsection{Hybrid propagation model}
+We split the channel into two parts:
+\begin{equation}
+H_k(t)=H^{\rm env}_k\big(\mathbf p(t)\big)+H^{\rm body}_k(t).
+\end{equation}
+\textbf{Environment term.} Sionna RT computes $H^{\rm env}_k$ for the room. The body is represented inside the ray tracer as a lossy, almost non-reflecting volume ($\epsilon_r=1$, $\sigma=0.05$~S/m, $|\Gamma|\approx-27$~dB). It therefore \emph{shadows} the room paths without creating spurious facet reflections.
+
+\textbf{Body term.} The torso's front surface is represented by $N=96$ points $\mathbf s_n(t)$ with random roughness phases $\psi_n$. Each point is weighted by how strongly it follows the chest wall. Using the bistatic radar equation~\cite{knott2004rcs},
+\begin{equation}
+H^{\rm body}_k(t)=\sum_{n=1}^{N}\frac{\lambda\sqrt{\sigma/N}}{(4\pi)^{3/2}d_{1,n}d_{2,n}}\,e^{j\psi_n}\,e^{-j2\pi f_k (d_{1,n}+d_{2,n})/c},
+\end{equation}
+where $d_{1,n}$ and $d_{2,n}$ are the distances from the AP and to each STA antenna, and $\sigma=0.5$~m$^2$ is a typical adult torso RCS. The term is consistent with Sionna's conventions. Its free-space LOS special case reproduces Sionna's LOS CFR exactly in amplitude and to within 1.4~mrad in phase.
+
+\subsection{NIC impairments and phase sanitising}
+A commodity NIC reports $Y_{k,m}(t)=g(t)\,e^{j(\theta(t)+2\pi f_k \epsilon(t))}H_{k,m}(t)+n_{k,m}(t)$ for antenna $m$. Here $\theta$ is the per-packet CFO/PLL phase, $\epsilon$ the timing offset, $g$ the AGC gain and $n$ AWGN. Because $\theta$ and $\epsilon$ are common to both antennas of one NIC, the conjugate product
+\begin{equation}
+z_k(t)=Y_{k,1}(t)\,Y^{*}_{k,2}(t)
+\end{equation}
+cancels them~\cite{zeng2019farsense}. We unwrap $\angle z_k(t)$ over time, take the first principal component across the 52 subcarriers, and band-pass filter the result (breathing 0.1--0.6~Hz, heart 0.9--2.0~Hz). The rate is the spectral peak of a Hann-windowed FFT.
+
+Algorithm~\ref{alg:vital} summarises the complete vital-sign pipeline as implemented in \texttt{figures.py}. Every step has a direct counterpart in RuView, except step~2: RuView sanitises the phase with single-antenna heuristics across bands, whereas we use the antenna ratio.
+
+\begin{algorithm}[t]
+\caption{Vital-sign extraction from impaired CSI}
+\label{alg:vital}
+\small
+\begin{algorithmic}[1]
+\Require CSI $Y_{k,m}(t)$, $k\in\{1..52\}$, $m\in\{1,2\}$, rate $f_s$, window $T$
+\For{each packet $t$ and subcarrier $k$}
+  \State $z_k(t)\gets Y_{k,1}(t)\,Y^*_{k,2}(t)$ \Comment{cancels CFO/STO}
+  \State $\varphi_k(t)\gets \mathrm{unwrap}_t\big(\angle z_k(t)\big)$
+\EndFor
+\State $s(t)\gets$ first principal component of $[\varphi_k(t)]_{t,k}$ \Comment{subcarrier diversity}
+\State $s_b\gets \mathrm{BPF}_{0.1\text{--}0.6\,\mathrm{Hz}}(s)$, \ $s_h\gets \mathrm{BPF}_{0.9\text{--}2.0\,\mathrm{Hz}}(s)$
+\State $S_b(f),S_h(f)\gets |\mathrm{FFT}(\mathrm{Hann}\cdot s_{b,h})|^2$ (4096-point)
+\State \Return $\mathrm{BR}=60\arg\max S_b$, \ $\mathrm{HR}=60\arg\max S_h$
+\end{algorithmic}
+\end{algorithm}
+
+%=====================================================================
+\section{Results}
+%=====================================================================
+\subsection{Indoor path loss and link budget}\label{sec:radiomap}
+We first computed path-gain radio maps of the empty room with Sionna's \texttt{RadioMapSolver} ($98\times98$ cells of 10~cm at $z=1$~m, $2\times10^7$ rays, 4 bounces; 1.7~s for both bands). Fig.~\ref{fig:radiomap}(a) shows the 5.18-GHz map and Fig.~\ref{fig:radiomap}(b) compares all 9604 cells with Eq.~\eqref{eq:pl}. The least-squares fit gives $n=1.73$ in both bands with a residual of only $\sigma=0.33$~dB, and $\mathrm{PL}_0=47.0$~dB at 5.18~GHz versus the free-space value of 46.7~dB. An exponent below 2 is typical of a closed room. The concrete walls reflect energy back towards the receiver, so the received power falls more slowly than in free space. The shadowing spread is small because the twin room is empty. Real rooms with furniture would show larger $\sigma$, which is one of the calibration targets for future work.
+
+Table~\ref{tab:budget} turns the radio map into a link budget for the AP--STA link. With a 20-dBm transmitter, the thermal-noise SNR per subcarrier exceeds 50~dB in both bands. The 10--30~dB SNR range studied below is therefore not set by thermal noise. It is set by hardware: AGC steps, quantisation of the reported CSI, phase noise and residual synchronisation errors. This explains why commodity CSI behaves as a moderate-SNR measurement even at short range.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_radiomap.pdf}
+\caption{(a) Sionna RT path-gain radio map of the empty room at body height (5.18~GHz). Triangle: AP. Square: STA. (b) Path gain of all cells versus distance from the AP, with the log-distance fit of Eq.~\eqref{eq:pl} (solid) and free space (dotted). The room gives $n=1.73<2$.}
+\label{fig:radiomap}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Link budget AP$\to$STA (thermal noise only, NF = 7 dB)}
+\label{tab:budget}
+\footnotesize
+\begin{tabular}{@{}lcc@{}}
+\toprule
+ & 2.437 GHz & 5.18 GHz \\
+\midrule
+Transmit power & 20 dBm & 20 dBm \\
+Path gain at STA (RT) & $-56.1$ dB & $-62.7$ dB \\
+Received power (16.25 MHz) & $-36.1$ dBm & $-42.7$ dBm \\
+Power per subcarrier ($/52$) & $-53.3$ dBm & $-59.9$ dBm \\
+Noise per subcarrier ($kTB$ + NF) & $-112.1$ dBm & $-112.1$ dBm \\
+Thermal SNR per subcarrier & 58.8 dB & 52.2 dB \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Channel characterisation}
+Fig.~\ref{fig:channel} shows the 80-MHz CFR of the empty and the occupied room, together with the power-delay profile. Table~\ref{tab:channel} gives the statistics. The room creates 129 specular paths with $\sigma_\tau=9.9$~ns at 5.18~GHz, so $B_c\approx1/(5\sigma_\tau)=20.2$~MHz. The CFR-correlation measurement gives $B_c^{0.5}=31.6$~MHz. The 20-MHz ESP32 channel is therefore close to frequency-flat. Its 52 subcarriers are strongly correlated, which is why PCA across subcarriers works and why only every fourth subcarrier is used for key bits (Sec.~\ref{sec:keys}). The body adds 96 scattered rays but barely changes $\sigma_\tau$. Body sensing is a small perturbation (median $-21.8$~dB) on top of a dominant static channel.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_channel.pdf}
+\caption{(a) Ray-traced CFR over 80~MHz around 5.18~GHz, empty room versus one person present; the grey band is the 20-MHz ESP32 CSI band. (b) Power-delay profile of the empty room.}
+\label{fig:channel}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Channel statistics from the twin}
+\label{tab:channel}
+\footnotesize
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Case & paths & $\sigma_\tau$ (ns) & $\frac{1}{5\sigma_\tau}$ (MHz) & $B_c^{0.5}$ (MHz) \\
+\midrule
+5.18 GHz, empty   & 129 & 9.90  & 20.2 & 31.6 \\
+5.18 GHz, person  & 222 & 9.81  & 20.4 & 30.3 \\
+2.437 GHz, empty  & 129 & 10.10 & 19.8 & 35.9 \\
+2.437 GHz, person & 223 & 10.02 & 20.0 & 35.6 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Vital-sign sensing}\label{sec:vital}
+Fig.~\ref{fig:breathing} shows a 40-s recording. The person sits off the LOS axis, faces the link, and breathes at 16.2~min$^{-1}$ with a 72~min$^{-1}$ heartbeat. Under CFO and STO the raw CSI phase is uniformly random (panel~b). The antenna-ratio phase is stable and carries the motion. After sanitising, the recovered breathing waveform has a correlation of 0.989 with the ground truth. The estimated rates are 16.1~breaths/min and 72.5~beats/min at 20~dB SNR.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_breathing.pdf}
+\caption{Vital-sign sensing in the twin at 5.18~GHz and 20~dB SNR. (a) Chest displacement. (b) The raw CSI phase is destroyed by CFO/STO, while the antenna-ratio phase survives. (c) Recovered breathing and heartbeat waveforms. (d) Spectrum showing the 0.27-Hz and 1.2-Hz peaks.}
+\label{fig:breathing}
+\end{figure*}
+
+Fig.~\ref{fig:snr} reports success rates over a Monte-Carlo ensemble of 30 random body positions and surface realisations, with 3 noise draws each (90 trials per point). The results lead to three conclusions:
+\begin{itemize}
+\item \textbf{Sanitising is mandatory.} The raw phase never exceeds 4.4\% success, which is chance level.
+\item \textbf{5~GHz beats 2.4~GHz}, as predicted by~\eqref{eq:dphi}: 65.6\% vs.\ 21.1\% at 15~dB and 71.1\% vs.\ 48.9\% at 20~dB. At 30~dB the two bands converge (81.1\% vs.\ 83.3\%).
+\item \textbf{Heart rate is more than 10~dB harder} than breathing. Even at 30~dB the success rate is only 61.1\% (5~GHz) and 45.6\% (2.4~GHz), consistent with its $17\times$ smaller phase swing (Table~\ref{tab:lambda}).
+\end{itemize}
+Amplitude-only processing, which is immune to phase offsets, reaches at most 41.1\% at 5~GHz and 53.3\% at 2.4~GHz, even at 30~dB. Phase sanitising is therefore the key enabler.
+
+\textbf{Observation window.} A rate estimate from an FFT has a resolution of about $1/T$, i.e.\ 6~breaths/min for $T=10$~s and 1.5~breaths/min for $T=40$~s. Longer windows also average more noise. Fig.~\ref{fig:window} shows the trade-off on the same ensemble. At 5~GHz and 20~dB the success rate rises from 58.9\% at 10~s to 72.2\% at 15~s and then saturates (67--72\%). At 2.4~GHz and 20~dB it keeps growing, from 34.4\% at 10~s to 58.9\% at 40~s, because the weaker phase signal needs more averaging. With 90 trials per point, the Monte-Carlo standard error is about $\pm5$ percentage points, so the small non-monotonic steps are not significant. In practice a 15--20~s window is enough at 5~GHz, while 2.4~GHz benefits from 40~s or more, which is a direct latency cost of the longer wavelength.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_window.pdf}
+\caption{Breathing-rate success (within $\pm1$/min) versus observation window, antenna-ratio method (30 positions $\times$ 3 noise draws per point).}
+\label{fig:window}
+\end{figure}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_snr.pdf}
+\caption{Vital-sign success rate versus per-subcarrier SNR (30 positions $\times$ 3 noise draws per point). Solid lines: 5.18~GHz. Dashed lines: 2.437~GHz.}
+\label{fig:snr}
+\end{figure*}
+
+\subsection{Where to place the sensor: coverage and Fresnel zones}\label{sec:coverage}
+We swept the body over a $30\times30$ grid (900 positions, 1800 ray traces). Fig.~\ref{fig:coverage}(a) shows the static presence perturbation $\|H_p-H_0\|/\|H_0\|$. It is strongest along the LOS, where the body \emph{blocks} the direct path (up to $+0.8$~dB), and has a median of $-21.8$~dB elsewhere. Fig.~\ref{fig:coverage}(b) shows the breathing sensitivity, i.e.\ the phase change of $z_k$ per 5~mm. It shows the opposite pattern. Inside the 10th Fresnel zone the median sensitivity is only 0.0007~rad, compared with 0.016~rad outside: a body on or near the LOS moves along the iso-path-length ellipses. These maps give RuView users a concrete placement rule. The LOS region is best for \emph{presence}, while off-axis positions are best for \emph{vital signs}.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.82\textwidth]{fig_coverage.pdf}
+\caption{(a) Presence perturbation map. (b) Breathing sensitivity map at 5.18~GHz. White contour: first Fresnel zone. Cyan contour: 10th Fresnel zone. Body shadowing dominates on the LOS, while micro-motion sensitivity is highest off-axis.}
+\label{fig:coverage}
+\end{figure*}
+
+\subsection{Presence / intrusion detection}\label{sec:presence}
+A static person must be detected against an empty-room baseline. As the test statistic we use the RMS difference between AGC-normalised dB-CSI profiles, averaged over $W$ frames. Fig.~\ref{fig:roc} shows the ROC curves over the 900 positions. A single frame ($W=1$) is weak: AUC 0.54, 0.72 and 0.95 at 10, 20 and 30~dB. Averaging over $W=50$ frames (1~s at 50~Hz) raises the AUC to 0.875, 0.996 and 1.000. The detection probability at $P_{FA}=1\%$ rises from 0.23 to 0.97 at 20~dB. This explains why RuView combines a trained head with temporal variance features.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_roc.pdf}
+\caption{Presence-detection ROC for single-frame ($W=1$, dashed) and 1-s averaged ($W=50$, solid) statistics.}
+\label{fig:roc}
+\end{figure}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_keygen.pdf}
+\caption{(a) Correlation between Bob's and Eve's CSI amplitudes versus separation, compared with Clarke's isotropic model. (b) Key disagreement rate (KDR) of Eve versus separation (solid) and of the legitimate Alice--Bob pair (dashed), for three SNRs.}
+\label{fig:keygen}
+\end{figure*}
+
+\subsection{Doppler signature of walking}\label{sec:doppler}
+Activity recognition in RuView relies on motion signatures. We let the person walk perpendicularly towards the link at 1.0~m/s for 2~s, stand still for 1~s, and walk away at 1.2~m/s. The twin is ray-traced at 200~Hz (1000 traces), so every path length follows the geometry. Fig.~\ref{fig:doppler} shows the STFT spectrogram, with per-window static removal, a 0.32-s window and 3.1~Hz resolution. The ridge follows the geometric bistatic Doppler of the body path, $-\dot L(t)/\lambda$, which reaches 27.1~Hz; this is below the monostatic bound $2v/\lambda=41.5$~Hz because of the bistatic angle. The ridge collapses to 0~Hz while the person stands. The mean ridge error is 5.45~Hz, about 1.7 frequency bins. It is dominated by the broadband vertical streaks that appear when the body enters or leaves the shadow of a room path, a discrete blockage event in the ray tracer. Doppler (L5--L6) is therefore a direct, physically interpretable feature for gait and activity classification.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_doppler.pdf}
+\caption{STFT Doppler spectrogram of the twin CSI (5.18~GHz, 200~Hz) for a person who walks towards the link, stands, and walks away. White dashed line: geometric bistatic Doppler $-\dot L/\lambda$. Dotted lines: bound $\pm2v_{\max}/\lambda$.}
+\label{fig:doppler}
+\end{figure}
+
+\subsection{New idea: the sensing channel as a secret key}\label{sec:keys}
+WiFi sensing and WiFi security usually appear as separate topics. Here we use the \emph{same} CSI for physical-layer security~\cite{hamamreh2019pls}. The channel is reciprocal, so Alice (the AP) and Bob (the STA) observe the same randomness, which is created by people moving in the room, and can distil a shared key from it~\cite{mathur2008radiotelepathy,jana2009keys}. Each party measures $|H_k|$ in dB on every fourth subcarrier (13 per probe, because of $B_c$) with independent noise. Each then applies a guard-band 1-bit quantiser (threshold $\mu\pm0.4\sigma$). Probes that fall inside either party's guard band are discarded over the public channel. An eavesdropper (Eve) at distance $d$ from Bob measures her own channel from Alice. We simulate 500 snapshots of a random-walking person with 12 receivers placed at $d\in[0.1,10]\lambda$.
+
+Algorithm~\ref{alg:key} lists the protocol. Only indices, never measurement values, are exchanged over the public channel, so Eve learns which probes were kept but not their bits.
+
+\begin{algorithm}[t]
+\caption{CSI-based secret-key agreement}
+\label{alg:key}
+\small
+\begin{algorithmic}[1]
+\Require probes $t=1..T$; Alice and Bob measure $a_k(t),b_k(t)=20\log_{10}|\hat H_k(t)|$
+\State Keep every 4th subcarrier ($k\in\mathcal K$, $|\mathcal K|=13$) \Comment{$B_c\approx 20$--$30$ MHz}
+\For{each party $P\in\{A,B\}$ and $k\in\mathcal K$}
+  \State $\mu_k,\sigma_k\gets$ mean, std of $p_k(t)$ over $t$
+  \State bit $\gets 1$ if $p_k(t)>\mu_k+\alpha\sigma_k$; $0$ if $p_k(t)<\mu_k-\alpha\sigma_k$; else drop
+\EndFor
+\State Exchange dropped indices publicly; keep the intersection
+\State Information reconciliation (e.g.\ BCH/Cascade) \Comment{corrects KDR}
+\State Privacy amplification: $K\gets\mathrm{SHA\text{-}256}(\text{bits})$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{table}[t]
+\centering
+\caption{Channel-based key generation (5.18 GHz, 500 snapshots)}
+\label{tab:keys}
+\footnotesize
+\begin{tabular}{@{}lccc@{}}
+\toprule
+ & SNR 10 dB & SNR 20 dB & SNR 30 dB \\
+\midrule
+KDR Alice--Bob           & 0.381 & 0.128 & 0.035 \\
+KDR Alice--Eve ($0.5\lambda$) & 0.466 & 0.341 & 0.291 \\
+KDR Alice--Eve ($1\lambda$)   & 0.471 & 0.400 & 0.383 \\
+KDR Alice--Eve ($3\lambda$)   & 0.534 & 0.532 & 0.534 \\
+Raw key bits / probe     & 5.50  & 4.63  & 4.69  \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The results are shown in Fig.~\ref{fig:keygen} and Table~\ref{tab:keys}, and Fig.~\ref{fig:keybits} shows the key bits themselves. At 30~dB, Alice and Bob disagree on only 3.5\% of the bits, which standard reconciliation (e.g.\ BCH or Cascade) followed by privacy amplification (SHA-256) can remove. The main finding concerns Eve. Her correlation with Bob stays between 0.77 and 0.94 up to $d=1\lambda$, and drops to 0.23 only at $1.5\lambda$. Clarke's model, in contrast, predicts decorrelation at $0.38\lambda$. The reason is that the only source of randomness is a single moving body, seen from a narrow angular spread rather than from isotropic scattering. Consequently, an eavesdropper at $\lambda/2$ (2.9~cm) still matches about 71\% of the key bits at 30~dB. The common $\lambda/2$ assumption in security proofs therefore does \emph{not} hold for sensing-driven randomness in rooms. A safe design needs either Eve to be more than $1.5\lambda$ away or additional randomness, for instance from channel hopping across bands as RuView already does, or from several moving scatterers.
+
+\textbf{Information leakage.} Inserting Eve's measured correlations into Eq.~\eqref{eq:skc} gives her mutual information with Bob's observations: 0.92~bits per independent sample at $d=\lambda/2$ ($\rho=0.85$), 0.64~bits at $d=\lambda$ ($\rho=0.77$), and only 0.04~bits at $1.5\lambda$ ($\rho=0.23$). Within one wavelength, Eve therefore learns a large fraction of what Alice and Bob share, and privacy amplification must remove correspondingly more bits.
+
+\textbf{Guard-band trade-off.} The guard band $\alpha$ trades reliability for key rate (Fig.~\ref{fig:guard}). At 20~dB, widening it from $\alpha=0$ to $\alpha=0.8$ cuts the Alice--Bob KDR from 0.317 to 0.013, but the raw rate drops from 13 to 1.58 bits per probe. The guard band does \emph{not} protect against a nearby eavesdropper: Eve's KDR at $0.5\lambda$ stays between 0.27 and 0.37 for every $\alpha$, while at $3\lambda$ it stays near 0.5 (0.49--0.53 for $\alpha\le0.8$). Quantiser tuning can fix reliability, but only spatial decorrelation, i.e.\ distance or more randomness, provides secrecy.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_guard.pdf}
+\caption{Effect of the quantiser guard band $\alpha$ at 20~dB SNR: KDR of the legitimate pair and of Eve at $0.5\lambda$ and $3\lambda$ (left axis), and raw key bits per probe (right axis, dashed).}
+\label{fig:guard}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_keybits.pdf}
+\caption{First 512 key bits at 20~dB SNR before reconciliation. Red ticks mark disagreements with Alice. Bob agrees closely with Alice; an eavesdropper at $0.1\lambda$ and at $1\lambda$ still matches a large fraction of the bits.}
+\label{fig:keybits}
+\end{figure}
+
+%=====================================================================
+\section{Discussion}
+%=====================================================================
+\textbf{Lessons for RuView.} (i) Synthetic CSI for micro-motion must not come from pure SBR ray tracing. A hybrid physical model such as ours is required. (ii) The 5~GHz band (and 6~GHz WiFi~6E) should be preferred for vital signs. (iii) Phase sanitising needs either two RF chains with a shared clock (antenna ratio) or a multi-node equivalent. Single-antenna ESP32 nodes therefore require careful design. (iv) Sensor placement should follow the Fresnel maps in Fig.~\ref{fig:coverage}.
+
+\textbf{Security and privacy.} RuView sits under the \emph{wifi-security} topic, and the same physics cuts both ways. Fig.~\ref{fig:coverage} shows that any receiver in range can see breathing. An attacker outside the room could do the same through walls, which is a privacy threat; countermeasures include randomised transmit beamforming and CSI obfuscation~\cite{hamamreh2019pls}. Conversely, the sensing channel can be turned into a key source, provided the decorrelation distance is measured rather than assumed.
+
+\textbf{Limitations.} The body is modelled with single-bounce scattering only, and body-to-wall second-order paths are omitted. The room is empty, without furniture. The 2.4/5~GHz comparison uses the same RCS at both bands. Diffuse wall scattering is disabled. Most importantly, the twin has not yet been calibrated against real ESP32 measurements.
+
+\textbf{Threats to validity.} Three modelling choices could change the numbers but not the conclusions. First, the body RCS (0.5~m$^2$) scales the body term: a smaller RCS shifts all success curves towards higher SNR. Second, the impairment model assumes that CFO and STO are identical on both antennas; residual inter-chain offsets would degrade the antenna-ratio method. Third, the key-generation randomness comes from one random-walking person. Several people, or furniture that is moved, would widen the angular spread and shorten the decorrelation distance towards Clarke's prediction. Each of these can be checked with the released code by changing a single parameter.
+
+\textbf{Ethical considerations.} Camera-free sensing is often presented as privacy-preserving, yet Section~\ref{sec:coverage} shows that breathing is visible to any well-placed receiver. Deployments of RuView-like systems should therefore obtain consent, process CSI locally on the edge, and treat vital-sign streams as health data.
+
+\begin{table}[t]
+\centering
+\caption{Mapping of course lectures~\cite{wislab} to this work}
+\label{tab:course}
+\footnotesize
+\begin{tabular}{@{}p{1.95cm}p{2.35cm}p{3.2cm}@{}}
+\toprule
+Lecture & Concept & Use in this paper \\
+\midrule
+Sep.\ 29 & wavelength $\lambda=c/f$ & Eq.~\eqref{eq:dphi}, Table~\ref{tab:lambda}, band choice \\
+L2 & path loss & radio map, $n=1.73$ fit, link budget \\
+L3 & shadowing & $\sigma$ fit; body shadowing on LOS \\
+L4 & narrowband multipath & per-subcarrier CSI, body speckle \\
+L5 & wideband, delay-Doppler & CFR Eq.~\eqref{eq:cfr}, Doppler Eq.~\eqref{eq:doppler} \\
+L6 & PDP, Doppler spectrum & $\sigma_\tau$, $B_c$, spectrogram \\
+L7--L8 & capacity & secret-key capacity Eq.~\eqref{eq:skc} \\
+L9--L10 & outage, fading & success-vs-SNR curves \\
+L11 & diversity & 2-antenna ratio, PCA over subcarriers \\
+L13 & MIMO & $1\times2$ array, spatial correlation \\
+L14 & OFDM & 52 subcarriers, LS estimate Eq.~\eqref{eq:ls} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Relation to the course.} Table~\ref{tab:course} maps each course lecture to the place where it is used in this work. Nearly every lecture contributes a quantitative ingredient. The project is therefore not only an application of WiFi sensing but also a worked example of the course material on a real open-source system.
+
+\textbf{Future work.} Sionna RT is differentiable~\cite{sionnart}, so material parameters, body RCS and positions can be \emph{learned} from a few real CSI traces. This would close the sim-to-real gap and would let RuView's models be pretrained on calibrated synthetic data. The CSI generator could also be connected to a full-stack digital twin such as Tiny-Twin~\cite{tinytwin}, which emulates channels with FIR taps for an end-to-end ISAC system.
+
+%=====================================================================
+\section{Conclusion}
+%=====================================================================
+We studied RuView, the leading open-source WiFi-sensing project, and built RuView-Twin, a Sionna-RT digital twin that explains RuView's behaviour through the physics of this course: wavelength, multipath, delay spread, coherence bandwidth, Doppler and spatial correlation. We showed that naive ray tracing fails for vital signs, proposed and validated a hybrid model, and quantified when breathing, heart rate, presence and gait can be sensed. We also demonstrated that the sensing channel can serve as a secret-key source, and that the classical $\lambda/2$ decorrelation assumption breaks when the randomness comes from a single person. The code, data and figures are fully reproducible.
+
+\section*{Reproducibility}
+All results were generated by \texttt{code/experiments.py} (ray tracing) and \texttt{code/figures.py} (signal processing). Every number in the paper is read from \texttt{results/stats.json}. Software: Python~3.9, Sionna RT~1.1.0, Mitsuba~3.6.2, Dr.Jit~1.0.3, NumPy, SciPy, Matplotlib. Total GPU time was about 15~min on an RTX~3050~Ti laptop GPU.
+
+\appendix[Implementation Details]
+The core of the twin is a few calls to Sionna RT. The listing below, condensed from \texttt{code/twin.py}, builds the scene and returns the 802.11 CSI tensor; the body term of Section~IV is added on top of it.
+
+\begin{lstlisting}
+import numpy as np, mitsuba as mi, sionna.rt as rt
+from sionna.rt import (load_scene, Transmitter, Receiver,
+    PlanarArray, PathSolver, ITURadioMaterial)
+scene = load_scene(rt.scene.box, merge_shapes=False)
+scene.frequency = 5.18e9                  # WiFi ch. 36
+wall = ITURadioMaterial("wall", "concrete", thickness=0.2)
+for o in scene.objects.values(): o.radio_material = wall
+scene.tx_array = PlanarArray(num_rows=1, num_cols=1,
+                             pattern="iso", polarization="V")
+scene.rx_array = PlanarArray(num_rows=1, num_cols=2,
+    horizontal_spacing=0.5, pattern="iso", polarization="V")
+scene.add(Transmitter("ap", position=mi.Point3f(-3.5,-2.5,2.2)))
+scene.add(Receiver("sta", position=mi.Point3f(3.0, 2.0, 1.0)))
+paths = PathSolver()(scene, max_depth=4, refraction=False)
+k = np.array([i for i in range(-26, 27) if i != 0])
+H = paths.cfr(frequencies=mi.Float(k*312.5e3),
+              normalize_delays=False, out_type="numpy")
+# H: [rx, rx_ant, tx, tx_ant, time, subcarrier]
+\end{lstlisting}
+
+Table~\ref{tab:runtime} lists the experiments and their runtimes. All of them run on a 4-GB laptop GPU, so the whole study can be reproduced in a few minutes on modest hardware or on a free Colab GPU.
+
+\begin{table}[h]
+\centering
+\caption{Experiments and runtimes (RTX 3050 Ti laptop GPU)}
+\label{tab:runtime}
+\footnotesize
+\begin{tabular}{@{}llr@{}}
+\toprule
+ID & Experiment & Time \\
+\midrule
+E0 & SBR vs.\ hybrid validation (81 displacements) & 8.7 s \\
+E1 & Scene render with paths & 7.5 s \\
+E2 & CFR, PDP, delay spread (2 bands) & 1.7 s \\
+E3 & Vital signs + 30-scenario ensemble & 163 s \\
+E4 & $30\times30$ coverage maps (1800 traces) & 190 s \\
+E5 & Doppler walk (1000 traces at 200 Hz) & 100 s \\
+E6 & Key generation (500 snapshots, 12 RX) & 135 s \\
+E7 & Radio maps (2 bands) & 1.7 s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
+
