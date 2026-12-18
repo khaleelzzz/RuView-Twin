@@ -7,8 +7,7 @@ A Sionna-RT digital twin of a WiFi-CSI sensing deployment (based on [ruvnet/RuVi
 **Institution:** An-Najah National University · **Course:** Wireless Communications
 
 * Paper (IEEE style, 12 pages): [`paper/main.pdf`](paper/main.pdf). LaTeX source: [`paper/main.tex`](paper/main.tex)
-* Presentation: [`slides/RuView_Twin_Defense.pptx`](slides/RuView_Twin_Defense.pptx)
-* Explainer videos (Arabic narration): [`video/`](video/)
+* Presentation (HTML, open in a browser, F = full screen): [`slides/RuView_Twin_presentation.html`](slides/RuView_Twin_presentation.html)
 * Colab notebook: [`notebook/RuView_Twin_Colab.ipynb`](notebook/RuView_Twin_Colab.ipynb)
 
 ## Folder layout
@@ -23,8 +22,7 @@ A Sionna-RT digital twin of a WiFi-CSI sensing deployment (based on [ruvnet/RuVi
 | `RuView_Twin_Overleaf.zip` | The same paper folder, zipped for Overleaf → New Project → Upload Project |
 | `notebook/RuView_Twin_Colab.ipynb` | Runs everything on Google Colab (free GPU) |
 | `DISCUSSION_NOTES_AR.md` | Arabic notes for the oral discussion |
-| `slides/` | Defence presentation (`.pptx`), its generator `build_deck.py`, and the Arabic talk script `SCRIPT_AR.md` |
-| `video/` | Two explainer videos with Arabic subtitles (`.srt`) and the scripts that render them |
+| `slides/` | Interactive HTML presentation, its generator `build_html.py`, and the Arabic talk script `SCRIPT_AR.md` |
 
 `results/e3_breathing.npz` (103 MB) is not in the repository because it is larger than GitHub's 100 MB file limit. Run `code\experiments.py breathing` to regenerate it.
 

@@ -8,3 +8,8 @@ paper/*.blg
 paper/*.aux
 paper/*.bbl
 paper/*.out
+
+# kept locally, not published
+slides/RuView_Twin_Defense.pptx
+slides/build_deck.py
+video/
